@@ -283,6 +283,9 @@ class gz::sim::systems::BetaflightPluginPrivate
   /// \brief IMU sensor entity
   public: Entity imuEntity{kNullEntity};
 
+  /// \brief Optional yaw gyro scale before sending FDM to Betaflight.
+  public: double yawGyroScale = 1.0;
+
   /// \brief false before betaflight controller is online
   /// to allow gazebo to continue without waiting
   public: bool betaflightOnline;
@@ -519,6 +522,7 @@ void BetaflightPlugin::Configure(const Entity &_entity,
   // Get sensors - find IMU sensor
   std::string imuName;
   getSdfParam<std::string>(_sdf, "imuName", imuName, "imu_sensor");
+  getSdfParam<double>(_sdf, "yawGyroScale", this->dataPtr->yawGyroScale, 1.0);
 
   // Search for IMU sensor entity
   // The imuName might be a scoped name, so we need to parse it
@@ -748,7 +752,14 @@ void BetaflightPluginPrivate::SendState(EntityComponentManager &_ecm) const
   // copy to pkt
   pkt.imuAngularVelocityRPY[0] = angularVel.X();
   pkt.imuAngularVelocityRPY[1] = angularVel.Y();
-  pkt.imuAngularVelocityRPY[2] = angularVel.Z();
+  // Yaw gyro: send Gazebo's IMU z rate as-is. Betaflight SITL itself negates
+  // this packet field before virtualGyroSet() (sitl.c: z = -imu_angular_velocity_rpy[2]),
+  // which restores the sign Betaflight's yaw loop expects. Verified empirically:
+  // a Betaflight +yaw command spins the CCW motor pair, the airframe yaws -z in
+  // Gazebo, and with this (non-inverted) sign Betaflight's gyro then reads +,
+  // giving negative feedback. Inverting it here produces positive yaw feedback
+  // and a commanded-yaw flip on takeoff.
+  pkt.imuAngularVelocityRPY[2] = angularVel.Z() * this->yawGyroScale;
 
   // get inertial pose and velocity
   // gazeboToNED brings us from gazebo model: x-forward, y-right, z-down
